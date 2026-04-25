@@ -4,3 +4,6 @@ rdma_write_client
 *.dSYM/
 .ccls-cache/
 compile_commands.json
+.env
+.env.*
+push-github.local.sh
