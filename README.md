@@ -1,18 +1,10 @@
 # RDMA Single-Host File Transfer
 
-本项目支持单机环境下通过 RDMA（默认优先 SIW iWARP，失败时回退到 RXE Soft-RoCE）发送大文件，并抓包统计 `RDMA Write`（iWARP）报文。
+主路径使用 **`server.sh` / `client.sh`** 启动 `rdma_file_server` / `rdma_file_client`，固定 **RoCEv2**（`RDMA_PS_UDP`，CM 端口 **4791**）。
 
-## 架构说明（避免概念混淆）
+## 架构说明
 
-本仓库当前有两条可对照的路线：
-
-- `rdma/` 主路径：内核态 RDMA 路线（RXE/SIW 由内核 RDMA 栈承载，用户程序通过 verbs/cm 使用）
-- `dpdk/` 子路径：用户态数据面路线（DPDK + 软件 RoCE，用于对照实现）
-
-说明：
-
-- `dpdk/` 路线强调“用户态数据面”，并不等价于“端到端天然零拷贝”。
-- 团队讨论时建议统一使用“内核态 RDMA 路线 vs 用户态 DPDK 路线”这个表述。
+- **主路径**：内核 `rdmacm` + RXE，`src/file_*.c` 固定 RoCEv2。
 
 ## 目录约定
 
@@ -21,62 +13,51 @@
 - 抓包和日志目录：`output`
 - 可执行文件目录：`bin`
 
-## 方式 1：执行传输并实时查看进度
+## 方式 1：两机运行（推荐）
 
-### 1) 启动 1G 传输
-
-在终端 A 执行：
+### 1) 服务端启动
 
 ```bash
-cd /home/xugang/rdma/rdma
-sudo ./run_1g_transfer.sh
+cd /path/to/rdma
+SERVER_IP=<server_ip> OUT_FILE=/tmp/recv.bin ./server.sh
 ```
 
-排障模式（会强制清理残留并打印每一步耗时）：
+可选配置 RoCEv2 MTU（字节）：
 
 ```bash
-cd /home/xugang/rdma/rdma
-sudo ./run_1g_transfer.sh --diagnose
+SERVER_IP=<server_ip> OUT_FILE=/tmp/recv.bin MTU=1500 ./server.sh
 ```
 
-可选：限制发送阶段超时秒数（默认 600）：
+### 2) 客户端发送
 
 ```bash
-cd /home/xugang/rdma/rdma
-sudo TRANSFER_TIMEOUT=120 ./run_1g_transfer.sh --diagnose
+cd /path/to/rdma
+SERVER_IP=<server_ip> CLIENT_IP=<client_ip> IN_FILE=/tmp/send.bin ./client.sh
 ```
 
-说明：
-- 脚本会自动准备 netns/veth，优先创建 SIW 链路。
-- 如果 `data/client/movie_1g.bin` 不存在，会自动生成 1G 测试文件。
-- 传输完成后会输出：
-  - 源/接收文件 MD5
-- `RDMA Write` 报文数量（按 `iwarp_rdma.opcode == 0` 统计）
-
-### 2) 实时查看进度
-
-在终端 B 执行：
+可选限速与 QP 参数（当前 `QP_COUNT` 仅支持 `1`）：
 
 ```bash
-watch -n 1 'ls -lh /home/xugang/rdma/rdma/data/server/movie_1g.recv.bin /home/xugang/rdma/rdma/output/movie_1g.pcap 2>/dev/null'
+SERVER_IP=<server_ip> CLIENT_IP=<client_ip> IN_FILE=/tmp/send.bin BANDWIDTH_MBPS=500 QP_COUNT=1 ./client.sh
 ```
 
-说明：
-- 每秒刷新一次。
-- `movie_1g.recv.bin` 持续增大表示接收进度正常。
-- `movie_1g.pcap` 持续增大表示抓包进行中。
-
-### 3) 可选：查看运行日志
+也支持位置参数：
 
 ```bash
-tail -f /home/xugang/rdma/rdma/output/movie_1g_client.log /home/xugang/rdma/rdma/output/movie_1g_server.log
+./server.sh <server_ip> [output_file] [port] [mtu]
+./client.sh <server_ip> [input_file] [port] <client_ip> [bandwidth_mbps] [qp_count]
 ```
 
-## 一键执行（Make）
-
-也可以使用：
+## Make
 
 ```bash
-cd /home/xugang/rdma/rdma
-make transfer-1g
+make              # 构建 RoCEv2 主路径与附带示例程序
 ```
+
+## 附录：`rdma_write_*` 小示例（非主路径）
+
+`rdma_write_server` / `rdma_write_client` / `rdma_write_flood_client` 仍是独立演示程序，
+用于基础 verbs/CM 行为验证，不参与 `server.sh` / `client.sh` 主流程。
+
+- 默认使用 `common.h` 里的端口 `7471`
+- 与 `rdma_file_*` 的 RoCEv2 文件传输路径相互独立

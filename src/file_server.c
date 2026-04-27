@@ -1,8 +1,10 @@
 /*
  * RDMA file receiver (server).
  *
+ * RoCEv2 only (RDMA_PS_UDP, CM port 4791).
+ *
  * Usage:
- *   rdma_file_server [bind_ip] [output_file] [port]
+ *   rdma_file_server [bind_ip] [output_file] [port] [mtu]
  */
 
 #include <errno.h>
@@ -17,25 +19,15 @@
 #include "common.h"
 #include "rdma_write.h"
 
-#define FILE_BUF_SIZE (1u << 20)
+#include "roce_cm_qp.h"
+#define RDMA_FILE_CM_DEFAULT_PORT 4791
+
+#define FILE_BUF_SIZE_DEFAULT (1u << 20)
 
 static void die(const char *msg)
 {
 	perror(msg);
 	exit(1);
-}
-
-static void wait_cm_event(struct rdma_event_channel *ch, enum rdma_cm_event_type want)
-{
-	struct rdma_cm_event *ev;
-	if (rdma_get_cm_event(ch, &ev))
-		die("rdma_get_cm_event");
-	if (ev->event != want) {
-		fprintf(stderr, "unexpected CM event %d (want %d)\n", ev->event, want);
-		exit(1);
-	}
-	if (rdma_ack_cm_event(ev))
-		die("rdma_ack_cm_event");
 }
 
 static void wait_cm_event_either(struct rdma_event_channel *ch,
@@ -54,8 +46,7 @@ static void wait_cm_event_either(struct rdma_event_channel *ch,
 		die("rdma_ack_cm_event");
 }
 
-static void post_ctrl_recv(struct rdma_cm_id *conn, struct ibv_mr *ctrl_mr,
-			   struct rdma_file_ctrl *ctrl)
+static void post_ctrl_recv(struct ibv_qp *qp, struct ibv_mr *ctrl_mr, struct rdma_file_ctrl *ctrl)
 {
 	struct ibv_sge sge;
 	struct ibv_recv_wr rr;
@@ -71,7 +62,7 @@ static void post_ctrl_recv(struct rdma_cm_id *conn, struct ibv_mr *ctrl_mr,
 	rr.sg_list = &sge;
 	rr.num_sge = 1;
 
-	if (ibv_post_recv(conn->qp, &rr, &bad))
+	if (ibv_post_recv(qp, &rr, &bad))
 		die("ibv_post_recv");
 }
 
@@ -100,13 +91,15 @@ int main(int argc, char **argv)
 {
 	const char *bind_host = (argc > 1) ? argv[1] : RDMA_DEFAULT_HOST;
 	const char *out_path = (argc > 2) ? argv[2] : "data/server/received.bin";
-	int port = (argc > 3) ? atoi(argv[3]) : RDMA_CM_PORT;
+	int port = (argc > 3) ? atoi(argv[3]) : RDMA_FILE_CM_DEFAULT_PORT;
+	size_t mtu = (argc > 4) ? (size_t)strtoull(argv[4], NULL, 10) : FILE_BUF_SIZE_DEFAULT;
 	FILE *out = NULL;
 
 	struct sockaddr_in sin;
 	struct rdma_event_channel *ec;
 	struct rdma_cm_id *listen = NULL;
 	struct rdma_cm_id *conn = NULL;
+	struct ibv_qp *qp = NULL;
 	struct ibv_pd *pd = NULL;
 	struct ibv_cq *cq = NULL;
 	struct ibv_mr *data_mr = NULL;
@@ -117,6 +110,11 @@ int main(int argc, char **argv)
 	struct rdma_file_ctrl ctrl;
 	char *buf = NULL;
 	unsigned long long total = 0;
+
+	if (mtu == 0 || mtu > UINT32_MAX) {
+		fprintf(stderr, "invalid mtu: %zu (must be in 1..%u)\n", mtu, UINT32_MAX);
+		return 1;
+	}
 
 	memset(&sin, 0, sizeof(sin));
 	sin.sin_family = AF_INET;
@@ -133,7 +131,7 @@ int main(int argc, char **argv)
 	ec = rdma_create_event_channel();
 	if (!ec)
 		die("rdma_create_event_channel");
-	if (rdma_create_id(ec, &listen, NULL, RDMA_PS_TCP))
+	if (rdma_create_id(ec, &listen, NULL, RDMA_PS_UDP))
 		die("rdma_create_id");
 	if (rdma_bind_addr(listen, (struct sockaddr *)&sin))
 		die("rdma_bind_addr");
@@ -155,10 +153,10 @@ int main(int argc, char **argv)
 			die("rdma_ack_cm_event");
 	}
 
-	buf = aligned_alloc(4096, FILE_BUF_SIZE);
+	buf = aligned_alloc(4096, mtu);
 	if (!buf)
 		die("aligned_alloc");
-	memset(buf, 0, FILE_BUF_SIZE);
+	memset(buf, 0, mtu);
 	memset(&ctrl, 0, sizeof(ctrl));
 
 	pd = ibv_alloc_pd(conn->verbs);
@@ -168,7 +166,7 @@ int main(int argc, char **argv)
 	if (!cq)
 		die("ibv_create_cq");
 
-	data_mr = ibv_reg_mr(pd, buf, FILE_BUF_SIZE,
+	data_mr = ibv_reg_mr(pd, buf, mtu,
 			     IBV_ACCESS_LOCAL_WRITE | IBV_ACCESS_REMOTE_WRITE);
 	if (!data_mr)
 		die("ibv_reg_mr data");
@@ -185,15 +183,21 @@ int main(int argc, char **argv)
 	qp_attr.cap.max_recv_sge = 1;
 	qp_attr.qp_type = IBV_QPT_RC;
 	qp_attr.sq_sig_all = 1;
-	if (rdma_create_qp(conn, pd, &qp_attr))
-		die("rdma_create_qp");
+	qp = ibv_create_qp(pd, &qp_attr);
+	if (!qp)
+		die("ibv_create_qp");
+	if (roce_cm_qp_reset_to_init(conn, qp))
+		die("ibv_modify_qp RST->INIT");
 
-	post_ctrl_recv(conn, ctrl_mr, &ctrl);
+	post_ctrl_recv(qp, ctrl_mr, &ctrl);
 
 	memset(&priv, 0, sizeof(priv));
 	priv.rkey = data_mr->rkey;
 	priv.vaddr = (uint64_t)(uintptr_t)buf;
-	priv.size = FILE_BUF_SIZE;
+	priv.size = (uint32_t)mtu;
+
+	if (roce_cm_qp_cm_init_rtr_rts(conn, qp))
+		die("roce_cm_qp_cm_init_rtr_rts");
 
 	memset(&cparam, 0, sizeof(cparam));
 	cparam.private_data = &priv;
@@ -202,16 +206,17 @@ int main(int argc, char **argv)
 	cparam.responder_resources = 4;
 	cparam.retry_count = 7;
 	cparam.rnr_retry_count = 7;
+	cparam.qp_num = qp->qp_num;
 	if (rdma_accept(conn, &cparam))
 		die("rdma_accept");
 
-	wait_cm_event(ec, RDMA_CM_EVENT_ESTABLISHED);
+	roce_cm_ack_established(conn);
 
 	for (;;) {
 		poll_recv_wc(cq);
 
-		if (ctrl.len > FILE_BUF_SIZE) {
-			fprintf(stderr, "chunk too large: %u > %u\n", ctrl.len, FILE_BUF_SIZE);
+		if (ctrl.len > mtu) {
+			fprintf(stderr, "chunk too large: %u > %zu\n", ctrl.len, mtu);
 			exit(1);
 		}
 		if (ctrl.len > 0) {
@@ -223,7 +228,7 @@ int main(int argc, char **argv)
 		if (ctrl.flags & RDMA_FILE_FLAG_EOF)
 			break;
 
-		post_ctrl_recv(conn, ctrl_mr, &ctrl);
+		post_ctrl_recv(qp, ctrl_mr, &ctrl);
 	}
 
 	fflush(out);
@@ -235,7 +240,7 @@ int main(int argc, char **argv)
 	fclose(out);
 	ibv_dereg_mr(ctrl_mr);
 	ibv_dereg_mr(data_mr);
-	ibv_destroy_qp(conn->qp);
+	ibv_destroy_qp(qp);
 	ibv_destroy_cq(cq);
 	ibv_dealloc_pd(pd);
 	free(buf);

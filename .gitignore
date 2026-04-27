@@ -5,7 +5,6 @@ output/
 data/
 bin/*
 !bin/*.sh
-dpdk/bin/*
 *.o
 *.dSYM/
 .ccls-cache/

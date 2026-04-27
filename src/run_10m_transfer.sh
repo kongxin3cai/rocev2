@@ -119,8 +119,6 @@ if [ "${DIAG_MODE}" -eq 1 ]; then
   ip netns del "${NS1}" 2>/dev/null || true
   ip netns del "${NS2}" 2>/dev/null || true
   ip link del "${VETH1}" 2>/dev/null || true
-  rdma link del siw-ns1 2>/dev/null || true
-  rdma link del siw-ns2 2>/dev/null || true
   rdma link del rxe-ns1 2>/dev/null || true
   rdma link del rxe-ns2 2>/dev/null || true
   rdma link del rxe-srv 2>/dev/null || true
@@ -146,8 +144,6 @@ step_begin 2 "cleanup old netns resources"
 ip netns del "${NS1}" 2>/dev/null || true
 ip netns del "${NS2}" 2>/dev/null || true
 ip link del "${VETH1}" 2>/dev/null || true
-rdma link del siw-ns1 2>/dev/null || true
-rdma link del siw-ns2 2>/dev/null || true
 rdma link del rxe-ns1 2>/dev/null || true
 rdma link del rxe-ns2 2>/dev/null || true
 rdma link del rxe-srv 2>/dev/null || true
@@ -155,7 +151,7 @@ rdma link del rxe-cli 2>/dev/null || true
 step_end
 
 step_begin 3 "create netns and veth"
-modprobe siw
+modprobe rdma_rxe
 ip netns add "${NS1}"
 ip netns add "${NS2}"
 ip link add "${VETH1}" type veth peer name "${VETH2}"
@@ -169,21 +165,10 @@ ip -n "${NS1}" link set "${VETH1}" up
 ip -n "${NS2}" link set "${VETH2}" up
 step_end
 
-step_begin 4 "create RDMA links (prefer siw, fallback to rxe)"
-RDMA_LINK1="siw-ns1"
-RDMA_LINK2="siw-ns2"
-if ip netns exec "${NS1}" rdma link add "${RDMA_LINK1}" type siw netdev "${VETH1}" \
-  && ip netns exec "${NS2}" rdma link add "${RDMA_LINK2}" type siw netdev "${VETH2}"; then
-  echo "using siw links"
-else
-  echo "siw link creation failed, fallback to rxe"
-  rdma link del "${RDMA_LINK1}" 2>/dev/null || true
-  rdma link del "${RDMA_LINK2}" 2>/dev/null || true
-  RDMA_LINK1="rxe-ns1"
-  RDMA_LINK2="rxe-ns2"
-  ip netns exec "${NS1}" rdma link add "${RDMA_LINK1}" type rxe netdev "${VETH1}"
-  ip netns exec "${NS2}" rdma link add "${RDMA_LINK2}" type rxe netdev "${VETH2}"
-fi
+step_begin 4 "create software RoCE links (RXE) for rdma_file_* (RoCEv2)"
+ip netns exec "${NS1}" rdma link add rxe-ns1 type rxe netdev "${VETH1}"
+ip netns exec "${NS2}" rdma link add rxe-ns2 type rxe netdev "${VETH2}"
+echo "using rxe links (RoCEv2 / UDP CM 4791)"
 step_end
 
 step_begin 5 "prepare output files"
@@ -191,16 +176,16 @@ rm -f "${DST_FILE}" "${PCAP_FILE}" "${SERVER_LOG}" "${CLIENT_LOG}" "${TCPDUMP_LO
 step_end
 
 step_begin 6 "start capture + server"
-ip netns exec "${NS1}" tcpdump -i "${VETH1}" -nn -s0 -w "${PCAP_FILE}" tcp port 7471 >"${TCPDUMP_LOG}" 2>&1 &
+ip netns exec "${NS1}" tcpdump -i "${VETH1}" -nn -s0 -w "${PCAP_FILE}" udp port 4791 >"${TCPDUMP_LOG}" 2>&1 &
 TP=$!
 sleep 1
-stdbuf -oL -eL ip netns exec "${NS1}" "${ROOT_DIR}/bin/rdma_file_server" 10.10.1.1 "${DST_FILE}" 7471 >"${SERVER_LOG}" 2>&1 &
+stdbuf -oL -eL ip netns exec "${NS1}" "${ROOT_DIR}/bin/rdma_file_server" 10.10.1.1 "${DST_FILE}" 4791 >"${SERVER_LOG}" 2>&1 &
 SP=$!
 sleep 1
 step_end
 
 step_begin 7 "send 10M file"
-if ! stdbuf -oL -eL timeout -s INT "${TRANSFER_TIMEOUT}s" ip netns exec "${NS2}" "${ROOT_DIR}/bin/rdma_file_client" 10.10.1.1 "${SRC_FILE}" 7471 10.10.1.2 >"${CLIENT_LOG}" 2>&1; then
+if ! stdbuf -oL -eL timeout -s INT "${TRANSFER_TIMEOUT}s" ip netns exec "${NS2}" "${ROOT_DIR}/bin/rdma_file_client" 10.10.1.1 "${SRC_FILE}" 4791 10.10.1.2 >"${CLIENT_LOG}" 2>&1; then
   echo "send 10M file timed out or failed (timeout=${TRANSFER_TIMEOUT}s)" >&2
   exit 1
 fi
@@ -213,6 +198,6 @@ step_end
 
 echo "md5:"
 md5sum "${SRC_FILE}" "${DST_FILE}"
-echo "rdma_write_packets:"
-tshark -r "${PCAP_FILE}" -Y "iwarp_rdma.opcode == 0" -T fields -e frame.number | wc -l
+echo "roce_udp_packets:"
+tshark -r "${PCAP_FILE}" -Y "udp.port == 4791" -T fields -e frame.number | wc -l
 echo "done."

@@ -25,19 +25,16 @@ $(CLIENT_BIN): $(SRC_DIR)/client.c $(SRC_DIR)/common.h $(SRC_DIR)/rdma_write.h
 $(FLOOD_CLIENT_BIN): $(SRC_DIR)/flood_client.c $(SRC_DIR)/common.h $(SRC_DIR)/rdma_write.h
 	$(CC) $(CFLAGS) -I$(SRC_DIR) -o $@ $(SRC_DIR)/flood_client.c $(LDFLAGS)
 
-$(FILE_SERVER_BIN): $(SRC_DIR)/file_server.c $(SRC_DIR)/common.h $(SRC_DIR)/rdma_write.h
+$(FILE_SERVER_BIN): $(SRC_DIR)/file_server.c $(SRC_DIR)/common.h $(SRC_DIR)/rdma_write.h $(SRC_DIR)/roce_cm_qp.h
 	$(CC) $(CFLAGS) -I$(SRC_DIR) -o $@ $(SRC_DIR)/file_server.c $(LDFLAGS)
 
-$(FILE_CLIENT_BIN): $(SRC_DIR)/file_client.c $(SRC_DIR)/common.h $(SRC_DIR)/rdma_write.h
+$(FILE_CLIENT_BIN): $(SRC_DIR)/file_client.c $(SRC_DIR)/common.h $(SRC_DIR)/rdma_write.h $(SRC_DIR)/roce_cm_qp.h
 	$(CC) $(CFLAGS) -I$(SRC_DIR) -o $@ $(SRC_DIR)/file_client.c $(LDFLAGS)
 
 loop-test: all
 	bash ./src/loop_test.sh $${LOOPS:-10}
 
-transfer-1g: all
-	sudo bash ./run_1g_transfer.sh
-
 clean:
 	rm -rf $(BIN_DIR) $(OUT_DIR)
 
-.PHONY: all clean loop-test transfer-1g
+.PHONY: all clean loop-test
