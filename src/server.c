@@ -34,6 +34,22 @@ static void wait_cm_event(struct rdma_event_channel *ch, enum rdma_cm_event_type
 		die("rdma_ack_cm_event");
 }
 
+static void wait_cm_event_either(struct rdma_event_channel *ch,
+				 enum rdma_cm_event_type want_a,
+				 enum rdma_cm_event_type want_b)
+{
+	struct rdma_cm_event *ev;
+	if (rdma_get_cm_event(ch, &ev))
+		die("rdma_get_cm_event");
+	if (ev->event != want_a && ev->event != want_b) {
+		fprintf(stderr, "unexpected CM event %d (want %d or %d)\n",
+			ev->event, want_a, want_b);
+		exit(1);
+	}
+	if (rdma_ack_cm_event(ev))
+		die("rdma_ack_cm_event");
+}
+
 static void poll_one_wc(struct ibv_cq *cq, enum ibv_wc_opcode want_op)
 {
 	struct ibv_wc wc;
@@ -55,8 +71,9 @@ static void poll_one_wc(struct ibv_cq *cq, enum ibv_wc_opcode want_op)
 	}
 }
 
-int main(void)
+int main(int argc, char **argv)
 {
+	const char *bind_host = (argc > 1) ? argv[1] : RDMA_DEFAULT_HOST;
 	struct sockaddr_in sin;
 	struct rdma_event_channel *ec;
 	struct rdma_cm_id *listen = NULL;
@@ -75,8 +92,11 @@ int main(void)
 
 	memset(&sin, 0, sizeof(sin));
 	sin.sin_family = AF_INET;
-	sin.sin_addr.s_addr = INADDR_ANY;
 	sin.sin_port = htons(RDMA_CM_PORT);
+	if (inet_pton(AF_INET, bind_host, &sin.sin_addr) != 1) {
+		fprintf(stderr, "bad bind address: %s\n", bind_host);
+		return 1;
+	}
 
 	ec = rdma_create_event_channel();
 	if (!ec)
@@ -91,7 +111,7 @@ int main(void)
 	if (rdma_listen(listen, 1))
 		die("rdma_listen");
 
-	printf("listening on 0.0.0.0:%d (RDMA Write server)\n", RDMA_CM_PORT);
+	printf("listening on %s:%d (RDMA Write server)\n", bind_host, RDMA_CM_PORT);
 
 	{
 		struct rdma_cm_event *ev;
@@ -178,7 +198,7 @@ int main(void)
 
 	wait_cm_event(ec, RDMA_CM_EVENT_ESTABLISHED);
 
-	printf("connected; buffer rkey=0x%x va=%p — waiting for RDMA Write + ACK...\n",
+	printf("connected; buffer rkey=0x%x va=%p -- waiting for RDMA Write + ACK...\n",
 	       mr->rkey, (void *)buf);
 
 	poll_one_wc(cq, IBV_WC_RECV);
@@ -188,7 +208,7 @@ int main(void)
 	printf("\n");
 
 	rdma_disconnect(conn);
-	wait_cm_event(ec, RDMA_CM_EVENT_DISCONNECTED);
+	wait_cm_event_either(ec, RDMA_CM_EVENT_DISCONNECTED, RDMA_CM_EVENT_TIMEWAIT_EXIT);
 
 	ibv_dereg_mr(ack_mr);
 	ibv_dereg_mr(mr);

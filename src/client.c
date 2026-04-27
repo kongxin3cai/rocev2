@@ -77,8 +77,11 @@ int main(int argc, char **argv)
 {
 	const char *host = (argc > 1) ? argv[1] : RDMA_DEFAULT_HOST;
 	int port = (argc > 2) ? atoi(argv[2]) : RDMA_CM_PORT;
+	const char *src_host = (argc > 3) ? argv[3] : NULL;
 
 	struct sockaddr_in sin;
+	struct sockaddr_in src_sin;
+	struct sockaddr *src_addr = NULL;
 	struct rdma_event_channel *ec = NULL;
 	struct rdma_cm_id *conn = NULL;
 	struct ibv_pd *pd = NULL;
@@ -87,7 +90,7 @@ int main(int argc, char **argv)
 	struct ibv_mr *ack_mr = NULL;
 	struct ibv_qp_init_attr qp_attr;
 	char *payload = NULL;
-	uint8_t ack = 0x41; /* 'A' — any non-empty byte signals done */
+	uint8_t ack = 0x41; /* 'A' -- any non-empty byte signals done */
 	struct rdma_conn_param cparam;
 	struct rdma_write_priv priv;
 	struct ibv_send_wr wr;
@@ -105,6 +108,16 @@ int main(int argc, char **argv)
 		fprintf(stderr, "bad address: %s\n", host);
 		return 1;
 	}
+	if (src_host) {
+		memset(&src_sin, 0, sizeof(src_sin));
+		src_sin.sin_family = AF_INET;
+		src_sin.sin_port = 0;
+		if (inet_pton(AF_INET, src_host, &src_sin.sin_addr) != 1) {
+			fprintf(stderr, "bad source address: %s\n", src_host);
+			return 1;
+		}
+		src_addr = (struct sockaddr *)&src_sin;
+	}
 
 	ec = rdma_create_event_channel();
 	if (!ec)
@@ -113,11 +126,13 @@ int main(int argc, char **argv)
 	if (rdma_create_id(ec, &conn, NULL, RDMA_PS_TCP))
 		die("rdma_create_id");
 
-	if (rdma_resolve_addr(conn, NULL, (struct sockaddr *)&sin, 2000))
+	if (rdma_resolve_addr(conn, src_addr, (struct sockaddr *)&sin, 2000))
 		die("rdma_resolve_addr");
+	wait_cm_event(ec, RDMA_CM_EVENT_ADDR_RESOLVED);
 
 	if (rdma_resolve_route(conn, 2000))
 		die("rdma_resolve_route");
+	wait_cm_event(ec, RDMA_CM_EVENT_ROUTE_RESOLVED);
 
 	pd = ibv_alloc_pd(conn->verbs);
 	if (!pd)

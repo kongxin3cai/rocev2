@@ -5,8 +5,8 @@
 #include <netinet/in.h>
 #include <arpa/inet.h>
 
-/* Default peer for client (link-local RXE over Ethernet) */
-#define RDMA_DEFAULT_HOST "169.254.217.107"
+/* Default peer for single-host loopback testing */
+#define RDMA_DEFAULT_HOST "127.0.0.1"
 
 /* Server passes remote write target metadata in accept private data */
 struct rdma_write_priv {
@@ -19,5 +19,14 @@ struct rdma_write_priv {
 
 /* Client sends this after RDMA Write so server can sync (inbound write has no WC here) */
 #define RDMA_ACK_LEN 1
+
+/* Control message for chunked file transfer over SEND. */
+struct rdma_file_ctrl {
+	uint32_t len;   /* bytes written by the latest RDMA Write */
+	uint32_t flags; /* RDMA_FILE_FLAG_* */
+} __attribute__((packed));
+
+#define RDMA_FILE_CTRL_LEN (sizeof(struct rdma_file_ctrl))
+#define RDMA_FILE_FLAG_EOF 0x1u
 
 #endif

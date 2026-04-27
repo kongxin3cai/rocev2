@@ -1,5 +1,10 @@
 rdma_write_server
 rdma_write_client
+# local test artifacts (large)
+output/
+data/
+bin/*
+!bin/*.sh
 *.o
 *.dSYM/
 .ccls-cache/
