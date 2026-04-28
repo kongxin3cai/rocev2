@@ -1,0 +1,16 @@
+{
+  "name": "rocev2_compare",
+  "output_result_prefix": "benchmark_result",
+  "remote_capture_interface": "ens33",
+  "local_capture_interface": "enp6s0",
+  "modes": [
+    {
+      "name": "rxe_kernel",
+      "transfer_command": "./retransfer.sh"
+    },
+    {
+      "name": "dpdk_user",
+      "transfer_command": "./rocev2_dpdk/retransfer.sh"
+    }
+  ]
+}

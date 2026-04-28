@@ -1,7 +1,7 @@
 /*
  * RDMA file sender (client).
  *
- * RoCEv2 only (RDMA_PS_UDP, CM port 4791). Match with RXE / HW RoCE.
+ * RoCEv2/RXE file sender with stable CM flow (RDMA_PS_TCP, CM port 4791).
  *
  * Usage:
  *   rdma_file_client [server_ip] [input_file] [port] [source_ip] [bandwidth_mbps] [qp_count]
@@ -20,7 +20,6 @@
 #include "common.h"
 #include "rdma_write.h"
 
-#include "roce_cm_qp.h"
 #define RDMA_FILE_CM_DEFAULT_PORT 4791
 
 static void die(const char *msg)
@@ -40,6 +39,41 @@ static void wait_cm_event(struct rdma_event_channel *ch, enum rdma_cm_event_type
 	}
 	if (rdma_ack_cm_event(ev))
 		die("rdma_ack_cm_event");
+}
+
+static void wait_established_with_priv(struct rdma_event_channel *ch, struct rdma_cm_id *conn,
+				       struct rdma_write_priv *out)
+{
+	struct rdma_cm_event *ev;
+	if (rdma_get_cm_event(ch, &ev))
+		die("rdma_get_cm_event");
+	if (ev->event == RDMA_CM_EVENT_CONNECT_RESPONSE) {
+		if (!ev->param.conn.private_data ||
+		    ev->param.conn.private_data_len < sizeof(struct rdma_write_priv)) {
+			fprintf(stderr, "missing or short private data from CONNECT_RESPONSE\n");
+			exit(1);
+		}
+		memcpy(out, ev->param.conn.private_data, sizeof(struct rdma_write_priv));
+		if (rdma_ack_cm_event(ev))
+			die("rdma_ack_cm_event");
+		if (rdma_establish(conn))
+			die("rdma_establish");
+		wait_cm_event(ch, RDMA_CM_EVENT_ESTABLISHED);
+		return;
+	}
+	if (ev->event == RDMA_CM_EVENT_ESTABLISHED) {
+		if (!ev->param.conn.private_data ||
+		    ev->param.conn.private_data_len < sizeof(struct rdma_write_priv)) {
+			fprintf(stderr, "missing or short private data from ESTABLISHED\n");
+			exit(1);
+		}
+		memcpy(out, ev->param.conn.private_data, sizeof(struct rdma_write_priv));
+		if (rdma_ack_cm_event(ev))
+			die("rdma_ack_cm_event");
+		return;
+	}
+	fprintf(stderr, "unexpected CM event %d (want CONNECT_RESPONSE/ESTABLISHED)\n", ev->event);
+	exit(1);
 }
 
 static void poll_one_wc(struct ibv_cq *cq, enum ibv_wc_opcode want_op)
@@ -139,7 +173,7 @@ int main(int argc, char **argv)
 	ec = rdma_create_event_channel();
 	if (!ec)
 		die("rdma_create_event_channel");
-	if (rdma_create_id(ec, &conn, NULL, RDMA_PS_UDP))
+	if (rdma_create_id(ec, &conn, NULL, RDMA_PS_TCP))
 		die("rdma_create_id");
 	if (rdma_resolve_addr(conn, src_addr, (struct sockaddr *)&sin, 2000))
 		die("rdma_resolve_addr");
@@ -164,27 +198,19 @@ int main(int argc, char **argv)
 	qp_attr.cap.max_recv_sge = 1;
 	qp_attr.qp_type = IBV_QPT_RC;
 	qp_attr.sq_sig_all = 1;
-	qp = ibv_create_qp(pd, &qp_attr);
-	if (!qp)
-		die("ibv_create_qp");
-	if (roce_cm_qp_reset_to_init(conn, qp))
-		die("ibv_modify_qp RST->INIT");
+	if (rdma_create_qp(conn, pd, &qp_attr))
+		die("rdma_create_qp");
+	qp = conn->qp;
 
 	memset(&cparam, 0, sizeof(cparam));
 	cparam.initiator_depth = 4;
 	cparam.responder_resources = 4;
 	cparam.retry_count = 7;
 	cparam.rnr_retry_count = 7;
-	cparam.qp_num = qp->qp_num;
 	if (rdma_connect(conn, &cparam))
 		die("rdma_connect");
 
-	roce_cm_ack_connect_response(conn, &priv, sizeof(priv));
-	if (roce_cm_qp_cm_init_rtr_rts(conn, qp))
-		die("roce_cm_qp_cm_init_rtr_rts");
-	if (rdma_establish(conn))
-		die("rdma_establish");
-	roce_cm_ack_established(conn);
+	wait_established_with_priv(ec, conn, &priv);
 
 	buf = aligned_alloc(4096, priv.size);
 	if (!buf)

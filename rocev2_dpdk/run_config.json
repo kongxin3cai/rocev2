@@ -1,0 +1,15 @@
+{
+  "active_group": "movie_1g",
+  "groups": {
+    "quick_10m": {
+      "src_file": "data/client/quick_10m.bin",
+      "remote_out_file": "data/server/recv_10m.bin",
+      "size_mb_if_missing": 10
+    },
+    "movie_1g": {
+      "src_file": "data/client/movie_1g.bin",
+      "remote_out_file": "data/server/recv_1g.bin",
+      "size_mb_if_missing": 1024
+    }
+  }
+}

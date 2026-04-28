@@ -11,4 +11,7 @@ bin/*
 compile_commands.json
 .env
 .env.*
+.venv/
+auth_config.json
+run_config.local.json
 push-github.local.sh

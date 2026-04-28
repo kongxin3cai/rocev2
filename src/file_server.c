@@ -1,7 +1,7 @@
 /*
  * RDMA file receiver (server).
  *
- * RoCEv2 only (RDMA_PS_UDP, CM port 4791).
+ * RoCEv2/RXE with stable CM flow (RDMA_PS_TCP, CM port 4791).
  *
  * Usage:
  *   rdma_file_server [bind_ip] [output_file] [port] [mtu]
@@ -19,7 +19,6 @@
 #include "common.h"
 #include "rdma_write.h"
 
-#include "roce_cm_qp.h"
 #define RDMA_FILE_CM_DEFAULT_PORT 4791
 
 #define FILE_BUF_SIZE_DEFAULT (1u << 20)
@@ -40,6 +39,19 @@ static void wait_cm_event_either(struct rdma_event_channel *ch,
 	if (ev->event != want_a && ev->event != want_b) {
 		fprintf(stderr, "unexpected CM event %d (want %d or %d)\n",
 			ev->event, want_a, want_b);
+		exit(1);
+	}
+	if (rdma_ack_cm_event(ev))
+		die("rdma_ack_cm_event");
+}
+
+static void wait_cm_event(struct rdma_event_channel *ch, enum rdma_cm_event_type want)
+{
+	struct rdma_cm_event *ev;
+	if (rdma_get_cm_event(ch, &ev))
+		die("rdma_get_cm_event");
+	if (ev->event != want) {
+		fprintf(stderr, "unexpected CM event %d (want %d)\n", ev->event, want);
 		exit(1);
 	}
 	if (rdma_ack_cm_event(ev))
@@ -131,7 +143,7 @@ int main(int argc, char **argv)
 	ec = rdma_create_event_channel();
 	if (!ec)
 		die("rdma_create_event_channel");
-	if (rdma_create_id(ec, &listen, NULL, RDMA_PS_UDP))
+	if (rdma_create_id(ec, &listen, NULL, RDMA_PS_TCP))
 		die("rdma_create_id");
 	if (rdma_bind_addr(listen, (struct sockaddr *)&sin))
 		die("rdma_bind_addr");
@@ -183,11 +195,9 @@ int main(int argc, char **argv)
 	qp_attr.cap.max_recv_sge = 1;
 	qp_attr.qp_type = IBV_QPT_RC;
 	qp_attr.sq_sig_all = 1;
-	qp = ibv_create_qp(pd, &qp_attr);
-	if (!qp)
-		die("ibv_create_qp");
-	if (roce_cm_qp_reset_to_init(conn, qp))
-		die("ibv_modify_qp RST->INIT");
+	if (rdma_create_qp(conn, pd, &qp_attr))
+		die("rdma_create_qp");
+	qp = conn->qp;
 
 	post_ctrl_recv(qp, ctrl_mr, &ctrl);
 
@@ -195,9 +205,6 @@ int main(int argc, char **argv)
 	priv.rkey = data_mr->rkey;
 	priv.vaddr = (uint64_t)(uintptr_t)buf;
 	priv.size = (uint32_t)mtu;
-
-	if (roce_cm_qp_cm_init_rtr_rts(conn, qp))
-		die("roce_cm_qp_cm_init_rtr_rts");
 
 	memset(&cparam, 0, sizeof(cparam));
 	cparam.private_data = &priv;
@@ -210,7 +217,7 @@ int main(int argc, char **argv)
 	if (rdma_accept(conn, &cparam))
 		die("rdma_accept");
 
-	roce_cm_ack_established(conn);
+	wait_cm_event(ec, RDMA_CM_EVENT_ESTABLISHED);
 
 	for (;;) {
 		poll_recv_wc(cq);

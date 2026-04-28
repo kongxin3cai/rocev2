@@ -1,0 +1,5 @@
+bin/
+output/
+data/
+auth_config.json
+run_config.local.json

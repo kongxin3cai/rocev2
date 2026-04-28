@@ -1,6 +1,8 @@
-# RDMA Single-Host File Transfer
+# RoCEv2（单 QP 跑通版本）
 
-主路径使用 **`server.sh` / `client.sh`** 启动 `rdma_file_server` / `rdma_file_client`，固定 **RoCEv2**（`RDMA_PS_UDP`，CM 端口 **4791**）。
+本仓库为 **单 QP（`QP_COUNT=1`）** 端到端 RoCEv2 文件传输的可用快照：内核路径 **RXE + rdmacm** 与可选的 **`rocev2_dpdk/`** 用户态 DPDK 自定义载荷对照实现均在此目录下可构建、可脚本化运行。
+
+主路径使用 **`server.sh` / `client.sh`** 启动 `rdma_file_server` / `rdma_file_client`，固定 **RoCEv2**（`RDMA_PS_UDP`，CM 端口 **4791**）。多 QP、多连接扩展不在本版本范围内。
 
 ## 架构说明
 
